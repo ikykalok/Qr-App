@@ -66,7 +66,7 @@ pub extern "system" fn Java_com_ikylalok_qr_nativeengine_QrNativeEngine_nativeGe
 pub extern "system" fn Java_com_ikylalok_qr_nativeengine_QrNativeEngine_nativeSetSourceImage<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     rgba_buffer: JByteBuffer<'local>,
     width: jint,

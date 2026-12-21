@@ -882,9 +882,46 @@ pub fn export_qr_png_to_path(
 }
 
 fn downscale_luma_blur(src_rgba: &[u8], src_size: usize, dst_size: usize) -> Vec<u8> {
-    // Box-averaged downscale to dst_size, then light 3x3 smoothing (~0.7px blur equivalent)
     let mut gray = vec![0u8; dst_size * dst_size];
     let scale = src_size as f32 / dst_size as f32;
+
+    if dst_size < 200 {
+        // Bilinear center sampling preserves small 38% dot cores at 170px without smearing them away
+        for dy in 0..dst_size {
+            let sy = ((dy as f32 + 0.5) * scale - 0.5).clamp(0.0, (src_size - 1) as f32);
+            let y0 = sy.floor() as usize;
+            let y1 = (y0 + 1).min(src_size - 1);
+            let fy = sy - y0 as f32;
+            for dx in 0..dst_size {
+                let sx = ((dx as f32 + 0.5) * scale - 0.5).clamp(0.0, (src_size - 1) as f32);
+                let x0 = sx.floor() as usize;
+                let x1 = (x0 + 1).min(src_size - 1);
+                let fx = sx - x0 as f32;
+
+                let luma_at = |x: usize, y: usize| -> f32 {
+                    let idx = (y * src_size + x) * 4;
+                    let a = src_rgba[idx + 3] as f32 / 255.0;
+                    let r = 255.0 * (1.0 - a) + src_rgba[idx] as f32 * a;
+                    let g = 255.0 * (1.0 - a) + src_rgba[idx + 1] as f32 * a;
+                    let b = 255.0 * (1.0 - a) + src_rgba[idx + 2] as f32 * a;
+                    0.299 * r + 0.587 * g + 0.114 * b
+                };
+
+                let l00 = luma_at(x0, y0);
+                let l10 = luma_at(x1, y0);
+                let l01 = luma_at(x0, y1);
+                let l11 = luma_at(x1, y1);
+                let l = l00 * (1.0 - fx) * (1.0 - fy)
+                    + l10 * fx * (1.0 - fy)
+                    + l01 * (1.0 - fx) * fy
+                    + l11 * fx * fy;
+                gray[dy * dst_size + dx] = l.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        return gray;
+    }
+
+    // Box-averaged downscale to dst_size, then light 3x3 smoothing (~0.7px blur equivalent)
     for dy in 0..dst_size {
         let sy0 = ((dy as f32 * scale).floor() as usize).min(src_size - 1);
         let sy1 = (((dy + 1) as f32 * scale).ceil() as usize).min(src_size);
@@ -909,7 +946,7 @@ fn downscale_luma_blur(src_rgba: &[u8], src_size: usize, dst_size: usize) -> Vec
         }
     }
 
-    // Light 3x3 blur (center weight 4, cardinal 2, diag 1, total 16) matching ~0.7px blur
+    // Light 3x3 blur (center weight 6, cardinal 2, diag 1)
     let mut smoothed = vec![0u8; dst_size * dst_size];
     for y in 0..dst_size {
         for x in 0..dst_size {
@@ -926,7 +963,7 @@ fn downscale_luma_blur(src_rgba: &[u8], src_size: usize, dst_size: usize) -> Vec
                         continue;
                     }
                     let w = match (ox.abs(), oy.abs()) {
-                        (0, 0) => 4,
+                        (0, 0) => 6,
                         (0, 1) | (1, 0) => 2,
                         _ => 1,
                     };
@@ -1029,5 +1066,24 @@ mod tests {
         let params = StudioParams::from_arrays(&[], &[]);
         let (status, label, _detail) = validate_qr_readability(&matrix, &params, None, 0.0);
         assert_eq!(status, "good", "unexpected label: {}", label);
+    }
+
+    #[test]
+    fn test_low_contrast_image_triggers_warning() {
+        let matrix = create_qr_matrix("https://example.com").expect("matrix");
+        let mut params = StudioParams::from_arrays(&[], &[]);
+        params.dots_on_background = 0.0;
+        params.dots_on_subject = 0.0;
+        params.scan_protection = 0.0;
+        let dark_img = SourceImage {
+            width: 64,
+            height: 64,
+            rgba: vec![30u8; 64 * 64 * 4].into_iter().enumerate().map(|(i, v)| if i % 4 == 3 { 255 } else { v }).collect(),
+        };
+        let mut buf = vec![0u8; 720 * 720 * 4];
+        let risk = render_qr_into_rgba(&mut buf, 720, &matrix, &params, Some(&dark_img), false, None);
+        assert!(risk > 0.1);
+        let (status, _label, _detail) = validate_qr_readability(&matrix, &params, Some(&dark_img), risk);
+        assert_ne!(status, "good");
     }
 }
