@@ -1,0 +1,27 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+*/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Rust build & compiled native libs (built cleanly in CI)
+rust-qr-engine/target/
+app/src/main/jniLibs/
+
+# Local environment & IDE files
+local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Keystores, signing secrets, and APK artifacts
+*.jks
+*.keystore
+*.apk
+*.aab
+keystore.properties
+keystore-credentials.txt
