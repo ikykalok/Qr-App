@@ -7,7 +7,6 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,18 +24,15 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -45,7 +41,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -84,7 +79,7 @@ import com.ikylalok.qr.ui.components.Backdrop
 import com.ikylalok.qr.ui.theme.GeneralSansFontFamily
 import com.ikylalok.qr.ui.theme.QrColors
 import com.ikylalok.qr.ui.theme.monoTextStyle
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -97,7 +92,6 @@ fun HomeScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current
-    val coroutineScope = rememberCoroutineScope()
 
     var mode by remember { mutableStateOf(GalleryMode.SPIRAL) }
     var activeIndex by remember { mutableStateOf<Int?>(null) }
@@ -139,34 +133,73 @@ fun HomeScreen(
         val widthDp = maxWidth.value
         val isWide = widthDp >= 810f
 
+        val safeInsets = WindowInsets.safeDrawing
+        val topInsetPx = safeInsets.getTop(density) + with(density) { 52.dp.toPx() }
+        val bottomInsetPx = safeInsets.getBottom(density) + with(density) { if (isWide) 64.dp.toPx() else 96.dp.toPx() }
+
         val engine = remember {
             HomeGalleryEngine(widthPx, heightPx, widthDp)
         }
 
-        LaunchedEffect(widthPx, heightPx, widthDp) {
+        LaunchedEffect(widthPx, heightPx, widthDp, topInsetPx, bottomInsetPx) {
             engine.resize(widthPx, heightPx, widthDp)
+            engine.setSafePadding(topInsetPx, bottomInsetPx)
         }
 
         LaunchedEffect(mode) {
             engine.targetModeIdx = mode.ordinal
         }
 
-        // Asynchronous priority preloading of all 222 lightweight WebP thumbs
+        // Asynchronous priority + directional preloading of all 222 lightweight WebP thumbs
         LaunchedEffect(Unit) {
-            val priority = engine.initialPrioritySourceIndices(36)
-            val prioritySet = priority.toHashSet()
+            val priority = engine.initialPrioritySourceIndices(40)
+            val loadedSet = HashSet<Int>(ArtworksCatalog.TOTAL_ARTWORKS)
             for (srcIdx in priority) {
                 val art = ArtworksCatalog.artworks[srcIdx]
                 ArtworkBitmapCache.loadThumb(context, art)
+                loadedSet.add(srcIdx)
                 thumbLoadTick++
             }
+            val visibleScratch = ArrayList<Int>(32)
             for (idx in ArtworksCatalog.artworks.indices) {
-                if (idx !in prioritySet) {
-                    ArtworkBitmapCache.loadThumb(context, ArtworksCatalog.artworks[idx])
-                    if (idx % 6 == 0) thumbLoadTick++
+                if (idx !in loadedSet) {
+                    // Interleave any visible/near-camera cards ahead of background fill
+                    engine.collectNearCameraSourceIndices(visibleScratch, 24)
+                    for (visIdx in visibleScratch) {
+                        if (visIdx !in loadedSet) {
+                            ArtworkBitmapCache.loadThumb(context, ArtworksCatalog.artworks[visIdx])
+                            loadedSet.add(visIdx)
+                            thumbLoadTick++
+                        }
+                    }
+                    if (idx !in loadedSet) {
+                        ArtworkBitmapCache.loadThumb(context, ArtworksCatalog.artworks[idx])
+                        loadedSet.add(idx)
+                        if (loadedSet.size % 6 == 0) thumbLoadTick++
+                    }
                 }
             }
             thumbLoadTick++
+        }
+
+        // Keep upcoming visible cards warm during fast flings/mode switches
+        LaunchedEffect(mode, shouldAnimate) {
+            val visibleScratch = ArrayList<Int>(28)
+            while (isActive && shouldAnimate) {
+                if (abs(engine.scrollVelocity) > 2f || abs(engine.rotVelocity) > 0.5f) {
+                    engine.collectNearCameraSourceIndices(visibleScratch, 24)
+                    var loadedAny = false
+                    for (srcIdx in visibleScratch) {
+                        val art = ArtworksCatalog.artworks[srcIdx]
+                        if (ArtworkBitmapCache.getThumbImmediate(art.id) == null) {
+                            ArtworkBitmapCache.loadThumb(context, art)
+                            loadedAny = true
+                        }
+                    }
+                    if (loadedAny) thumbLoadTick++
+                }
+                delay(120)
+            }
         }
 
         // Optional accelerometer parallax (gracefully no-op if unavailable)
@@ -210,8 +243,6 @@ fun HomeScreen(
             }
         }
 
-        var flingJob by remember { mutableStateOf<Job?>(null) }
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -226,28 +257,28 @@ fun HomeScreen(
                         Key.Five -> { mode = GalleryMode.WAVE; true }
                         Key.DirectionUp -> {
                             if (mode == GalleryMode.ORBIT) {
-                                engine.orbitZoomTarget = (engine.orbitZoomTarget - 0.14f).coerceIn(ORBIT_ZOOM_MIN, ORBIT_ZOOM_MAX)
+                                engine.pitchVelocity = (engine.pitchVelocity + 2.2f).coerceIn(-10f, 10f)
                             } else {
-                                engine.scrollTarget += 0.9f
+                                engine.scrollTarget += 2.4f
                             }
                             true
                         }
                         Key.DirectionDown -> {
                             if (mode == GalleryMode.ORBIT) {
-                                engine.orbitZoomTarget = (engine.orbitZoomTarget + 0.14f).coerceIn(ORBIT_ZOOM_MIN, ORBIT_ZOOM_MAX)
+                                engine.pitchVelocity = (engine.pitchVelocity - 2.2f).coerceIn(-10f, 10f)
                             } else {
-                                engine.scrollTarget -= 0.9f
+                                engine.scrollTarget -= 2.4f
                             }
                             true
                         }
                         Key.DirectionLeft -> {
-                            engine.rotation -= 0.25f
-                            engine.spinBoost = (engine.spinBoost - 0.5f).coerceIn(-2.6f, 2.6f)
+                            engine.rotation -= 0.28f
+                            engine.rotVelocity = (engine.rotVelocity - 1.6f).coerceIn(-8f, 8f)
                             true
                         }
                         Key.DirectionRight -> {
-                            engine.rotation += 0.25f
-                            engine.spinBoost = (engine.spinBoost + 0.5f).coerceIn(-2.6f, 2.6f)
+                            engine.rotation += 0.28f
+                            engine.rotVelocity = (engine.rotVelocity + 1.6f).coerceIn(-8f, 8f)
                             true
                         }
                         Key.Enter, Key.Spacebar -> {
@@ -257,16 +288,16 @@ fun HomeScreen(
                         else -> false
                     }
                 }
-                .pointerInput(mode) {
-                    val decaySpec = exponentialDecay<Float>(frictionMultiplier = 2.6f)
+                .pointerInput(density.density) {
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
-                        flingJob?.cancel()
+                        engine.onDragStart()
                         val tracker = VelocityTracker()
                         tracker.addPosition(firstDown.uptimeMillis, firstDown.position)
 
                         var totalDrag = 0f
                         var isTap = true
+                        var didPinch = false
                         val touchSlop = viewConfiguration.touchSlop
 
                         while (true) {
@@ -277,78 +308,35 @@ fun HomeScreen(
                             val zoomChange = event.calculateZoom()
                             val pan = event.calculatePan()
 
-                            if (pressed.size >= 2 && abs(zoomChange - 1f) > 0.002f) {
-                                isTap = false
-                                val deltaZoom = (zoomChange - 1f) * 1.4f
-                                if (engine.modeWeights[1] > 0.5f) {
-                                    engine.orbitZoomTarget = (engine.orbitZoomTarget + deltaZoom)
-                                        .coerceIn(ORBIT_ZOOM_MIN, ORBIT_ZOOM_MAX)
-                                } else {
-                                    engine.zoomOffsetTarget = (engine.zoomOffsetTarget + deltaZoom * 0.65f)
-                                        .coerceIn(GENERIC_ZOOM_MIN, GENERIC_ZOOM_MAX)
+                            if (pressed.size >= 2) {
+                                if (abs(zoomChange - 1f) > 0.002f) {
+                                    isTap = false
+                                    didPinch = true
+                                    engine.onPinchZoom(zoomChange)
                                 }
-                            } else if (pan != Offset.Zero) {
+                            } else if (!didPinch && pan != Offset.Zero) {
                                 totalDrag += pan.getDistance()
                                 if (totalDrag > touchSlop) isTap = false
 
                                 val primary = pressed.first()
                                 tracker.addPosition(primary.uptimeMillis, primary.position)
-
-                                val dy = -pan.y * 2.2f
-                                val dx = -pan.x * 1.4f
-                                if (engine.modeWeights[1] > 0.5f) {
-                                    engine.rotation -= dx * 0.0025f
-                                    engine.orbitZoomTarget = (engine.orbitZoomTarget + dy * 0.0011f)
-                                        .coerceIn(ORBIT_ZOOM_MIN, ORBIT_ZOOM_MAX)
-                                } else {
-                                    engine.scrollTarget -= (dy + dx) * 0.0048f
-                                }
-                                engine.spinBoost = (engine.spinBoost + (dy + dx) * 0.0036f)
-                                    .coerceIn(-2.4f, 2.4f)
+                                engine.onDragDelta(pan.x, pan.y, density.density)
                             }
 
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
                         }
 
                         if (isTap) {
+                            engine.onDragEndWithoutFling()
                             val hitIdx = engine.hitTestSourceIndex(firstDown.position.x, firstDown.position.y)
                             if (hitIdx != null) {
                                 activeIndex = hitIdx
                             }
-                        } else {
+                        } else if (!didPinch) {
                             val velocity = tracker.calculateVelocity()
-                            val vx = velocity.x
-                            val vy = velocity.y
-                            if (abs(vy) > 80f || abs(vx) > 80f) {
-                                flingJob = coroutineScope.launch {
-                                    var lastDispY = 0f
-                                    var lastDispX = 0f
-                                    val animY = Animatable(0f)
-                                    val animX = Animatable(0f)
-                                    launch {
-                                        animY.animateDecay(vy, decaySpec) {
-                                            val delta = value - lastDispY
-                                            lastDispY = value
-                                            val dy = -delta * 1.6f
-                                            if (engine.modeWeights[1] > 0.5f) {
-                                                engine.orbitZoomTarget = (engine.orbitZoomTarget + dy * 0.0008f)
-                                                    .coerceIn(ORBIT_ZOOM_MIN, ORBIT_ZOOM_MAX)
-                                            } else {
-                                                engine.scrollTarget -= dy * 0.004f
-                                            }
-                                        }
-                                    }
-                                    launch {
-                                        animX.animateDecay(vx, decaySpec) {
-                                            val delta = value - lastDispX
-                                            lastDispX = value
-                                            val dx = -delta * 1.2f
-                                            engine.spinBoost = (engine.spinBoost + dx * 0.0025f)
-                                                .coerceIn(-2.4f, 2.4f)
-                                        }
-                                    }
-                                }
-                            }
+                            engine.onFling(velocity.x, velocity.y, density.density)
+                        } else {
+                            engine.onDragEndWithoutFling()
                         }
                     }
                 },
@@ -377,12 +365,13 @@ fun HomeScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 val _tick = frameTick
+                val safeShiftY = (engine.topInsetPx - engine.bottomInsetPx) * 0.35f
                 val titleOffsetX = (engine.parallaxX * PARALLAX_TITLE)
-                val titleOffsetY = (engine.parallaxY * PARALLAX_TITLE)
+                val titleOffsetY = (engine.parallaxY * PARALLAX_TITLE) + safeShiftY
                 val displaySize = when {
                     widthDp >= 900f -> 68.sp
                     widthDp >= 600f -> 54.sp
-                    else -> 42.sp
+                    else -> 40.sp
                 }
                 Text(
                     text = "Turn your QR code into art.",
