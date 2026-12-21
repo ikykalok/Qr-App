@@ -182,6 +182,8 @@ fun HomeScreen(
             thumbLoadTick++
         }
 
+        val shouldAnimate = !isLifecyclePaused && activeIndex == null && !browseOpen && !aboutOpen
+
         // Keep upcoming visible cards warm during fast flings/mode switches
         LaunchedEffect(mode, shouldAnimate) {
             val visibleScratch = ArrayList<Int>(28)
@@ -224,8 +226,6 @@ fun HomeScreen(
                 onDispose { sm.unregisterListener(listener) }
             }
         }
-
-        val shouldAnimate = !isLifecyclePaused && activeIndex == null && !browseOpen && !aboutOpen
 
         LaunchedEffect(shouldAnimate) {
             if (!shouldAnimate) return@LaunchedEffect
