@@ -7,7 +7,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FloatExponentialDecaySpec
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -258,7 +258,7 @@ fun HomeScreen(
                     }
                 }
                 .pointerInput(mode) {
-                    val decaySpec = FloatExponentialDecaySpec(frictionMultiplier = 2.6f)
+                    val decaySpec = exponentialDecay<Float>(frictionMultiplier = 2.6f)
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
                         flingJob?.cancel()
@@ -321,12 +321,10 @@ fun HomeScreen(
                             val vy = velocity.y
                             if (abs(vy) > 80f || abs(vx) > 80f) {
                                 flingJob = coroutineScope.launch {
-                                    var prevTime = 0L
-                                    val startVal = 0f
                                     var lastDispY = 0f
                                     var lastDispX = 0f
-                                    val animY = Animatable(startVal)
-                                    val animX = Animatable(startVal)
+                                    val animY = Animatable(0f)
+                                    val animX = Animatable(0f)
                                     launch {
                                         animY.animateDecay(vy, decaySpec) {
                                             val delta = value - lastDispY
@@ -349,7 +347,6 @@ fun HomeScreen(
                                                 .coerceIn(-2.4f, 2.4f)
                                         }
                                     }
-                                    val _unused = prevTime
                                 }
                             }
                         }
