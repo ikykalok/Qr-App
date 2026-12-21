@@ -102,10 +102,11 @@ jobs:
         run: cargo test --manifest-path rust-qr-engine/Cargo.toml
 
       - name: Compile Rust engine for arm64-v8a & armeabi-v7a
+        working-directory: rust-qr-engine
         run: |
-          mkdir -p app/src/main/jniLibs
-          cargo ndk -t arm64-v8a -t armeabi-v7a -o app/src/main/jniLibs build --release --manifest-path rust-qr-engine/Cargo.toml
-          ls -lh app/src/main/jniLibs/arm64-v8a/libqr_native_engine.so app/src/main/jniLibs/armeabi-v7a/libqr_native_engine.so
+          mkdir -p ../app/src/main/jniLibs
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
+          ls -lh ../app/src/main/jniLibs/arm64-v8a/libqr_native_engine.so ../app/src/main/jniLibs/armeabi-v7a/libqr_native_engine.so
 
       - name: Decode permanent release keystore
         env:
